@@ -1,12 +1,35 @@
-from .engine import EvolutionaryEngine, RunHistory, RunResult
+from .catalog import (
+    add_fixture,
+    create_compact_catalog,
+    create_extended_catalog,
+    load_catalog_from_json,
+    remove_fixture,
+    save_catalog_to_json,
+)
+from .engine import EvolutionaryEngine, OperatorStats, RunHistory, RunResult
 from .evaluator import LightingEvaluator
+from .instances import (
+    PRESET_NAMES,
+    export_history_csv,
+    generate_test_instance,
+    load_instance,
+    save_instance,
+    save_run_result,
+)
 from .operators import (
     PopulationInitializer,
     compute_zone_preferred_types,
+    crossover,
     mutate,
+    rank_selection,
     repair_feasibility,
+    repair_feasibility_with_stats,
+    roulette_selection,
+    select_parent,
     spatial_crossover_2d,
     tournament_selection,
+    two_point_crossover,
+    uniform_crossover,
 )
 from .photometry import build_photometry_model
 from .schemas import (
@@ -22,6 +45,7 @@ from .schemas import (
 )
 
 __all__ = [
+    "PRESET_NAMES",
     "Chromosome",
     "ConstraintReport",
     "EAParams",
@@ -30,16 +54,35 @@ __all__ = [
     "FixtureCatalog",
     "HallConfig",
     "LightingEvaluator",
+    "OperatorStats",
     "PhotometryModel",
     "PopulationInitializer",
     "RunHistory",
     "RunResult",
     "ZoneSpec",
+    "add_fixture",
     "build_photometry_model",
     "compute_zone_preferred_types",
+    "create_compact_catalog",
     "create_default_instance",
+    "create_extended_catalog",
+    "crossover",
+    "export_history_csv",
+    "generate_test_instance",
+    "load_catalog_from_json",
+    "load_instance",
     "mutate",
+    "rank_selection",
+    "remove_fixture",
     "repair_feasibility",
+    "repair_feasibility_with_stats",
+    "roulette_selection",
+    "save_catalog_to_json",
+    "save_instance",
+    "save_run_result",
+    "select_parent",
     "spatial_crossover_2d",
     "tournament_selection",
+    "two_point_crossover",
+    "uniform_crossover",
 ]

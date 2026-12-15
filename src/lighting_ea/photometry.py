@@ -6,7 +6,7 @@ from .schemas import FixtureCatalog, HallConfig, PhotometryModel, ZoneSpec
 
 def _assign_zones(coords: np.ndarray, zones: tuple[ZoneSpec, ...]) -> np.ndarray:
     x = coords[:, 0]
-    zone_ids = np.full(coords.shape[0], zones[-1].zone_id, dtype=np.int8)
+    zone_ids = np.full(coords.shape[0], zones[-1].zone_id, dtype=np.int16)
     for z in reversed(zones):
         mask = (x >= z.x_min) & (x <= z.x_max)
         zone_ids[mask] = z.zone_id
@@ -26,17 +26,29 @@ def build_photometry_model(hall: HallConfig, catalog: FixtureCatalog) -> Photome
     coords_i = np.column_stack([gx_i.ravel(), gy_i.ravel()])
     grid_shape_i = (ys_i.size, xs_i.size)
 
-    zone_id_p = _assign_zones(coords_p, hall.zones)
-    zone_id_i = _assign_zones(coords_i, hall.zones)
+    if hall.zone_grid_p is not None:
+        zg = np.asarray(hall.zone_grid_p, dtype=np.int16)
+        if zg.shape != grid_shape_p:
+            raise ValueError(
+                f"Nieprawidlowy ksztalt zone_grid_p: {zg.shape}, oczekiwano {grid_shape_p}."
+            )
+        zone_id_p = zg.ravel()
+        c_idx = np.clip(np.floor(coords_i[:, 0] / hall.step_p).astype(np.int32), 0, grid_shape_p[1] - 1)
+        r_idx = np.clip(np.floor(coords_i[:, 1] / hall.step_p).astype(np.int32), 0, grid_shape_p[0] - 1)
+        zone_id_i = zg[r_idx, c_idx]
+    else:
+        zone_id_p = _assign_zones(coords_p, hall.zones)
+        zone_id_i = _assign_zones(coords_i, hall.zones)
 
     n_i = coords_i.shape[0]
-    e_min = np.empty(n_i, dtype=np.float32)
-    e_ref = np.empty(n_i, dtype=np.float32)
-    e_aw = np.empty(n_i, dtype=np.float32)
-    cri_min = np.empty(n_i, dtype=np.float32)
-    cct_min = np.empty(n_i, dtype=np.float32)
-    cct_max = np.empty(n_i, dtype=np.float32)
-    w_i = np.empty(n_i, dtype=np.float32)
+    default_z = hall.zones[0]
+    e_min = np.full(n_i, default_z.e_min, dtype=np.float32)
+    e_ref = np.full(n_i, default_z.e_ref, dtype=np.float32)
+    e_aw = np.full(n_i, default_z.e_aw, dtype=np.float32)
+    cri_min = np.full(n_i, default_z.cri_min, dtype=np.float32)
+    cct_min = np.full(n_i, default_z.cct_min, dtype=np.float32)
+    cct_max = np.full(n_i, default_z.cct_max, dtype=np.float32)
+    w_i = np.full(n_i, default_z.weight, dtype=np.float32)
 
     for z in hall.zones:
         m = zone_id_i == z.zone_id

@@ -10,6 +10,8 @@ from .schemas import (
     PhotometryModel,
 )
 
+MAX_DENSE_ELEMENTS = 12_000_000
+
 
 class LightingEvaluator:
     def __init__(
@@ -24,6 +26,18 @@ class LightingEvaluator:
         self.photometry = photometry
         self.params = params
         self._energy_factor = (hall.annual_hours * hall.energy_price) / 1000.0
+
+        dense_size = (catalog.num_types + 1) * photometry.num_p * photometry.num_i
+        if dense_size <= MAX_DENSE_ELEMENTS:
+            a_tpi = np.zeros((catalog.num_types + 1, photometry.num_p, photometry.num_i), dtype=np.float32)
+            for t, a_t in enumerate(photometry.a_by_type, start=1):
+                a_tpi[t] = a_t.toarray().T
+            self._a_tpi: np.ndarray | None = a_tpi
+            self._col_sums_tp: np.ndarray | None = np.maximum(a_tpi.sum(axis=2, dtype=np.float64), 1e-9)
+        else:
+            self._a_tpi = None
+            self._col_sums_tp = None
+
         self._nonempty_rows = tuple(
             np.flatnonzero(np.diff(a_t.indptr) > 0) for a_t in photometry.a_by_type
         )
@@ -42,26 +56,39 @@ class LightingEvaluator:
         u_flat = chromosome.u_grid.ravel()
         n_i = self.photometry.num_i
 
-        e_i = np.zeros(n_i, dtype=np.float64)
-        cri_num = np.zeros(n_i, dtype=np.float64)
-        cct_num = np.zeros(n_i, dtype=np.float64)
-        max_single_contrib = np.zeros(n_i, dtype=np.float64)
+        active_p = np.flatnonzero(t_flat > 0)
+        if active_p.size == 0:
+            zeros = np.zeros(n_i, dtype=np.float64)
+            return zeros, zeros.copy(), zeros.copy(), zeros.copy()
 
-        for t in range(1, self.catalog.num_types + 1):
-            u_t = np.where(t_flat == t, u_flat, 0.0).astype(np.float64)
-            if not np.any(u_t):
-                continue
-            a_t = self.photometry.a_by_type[t - 1]
-            contrib_t = a_t.dot(u_t)
-            e_i += contrib_t
-            cri_num += contrib_t * float(self.catalog.cri_t[t])
-            cct_num += contrib_t * float(self.catalog.cct_t[t])
+        if self._a_tpi is not None:
+            active_t = t_flat[active_p]
+            active_u = u_flat[active_p].astype(np.float64)
+            contrib = self._a_tpi[active_t, active_p].astype(np.float64) * active_u[:, None]
+            e_i = contrib.sum(axis=0)
+            max_single_contrib = contrib.max(axis=0)
+            cri_num = self.catalog.cri_t[active_t].astype(np.float64) @ contrib
+            cct_num = self.catalog.cct_t[active_t].astype(np.float64) @ contrib
+        else:
+            e_i = np.zeros(n_i, dtype=np.float64)
+            cri_num = np.zeros(n_i, dtype=np.float64)
+            cct_num = np.zeros(n_i, dtype=np.float64)
+            max_single_contrib = np.zeros(n_i, dtype=np.float64)
 
-            rows = self._nonempty_rows[t - 1]
-            if rows.size > 0:
-                scaled_data = a_t.data * u_t[a_t.indices]
-                row_max = np.maximum.reduceat(scaled_data, self._row_starts[t - 1])
-                max_single_contrib[rows] = np.maximum(max_single_contrib[rows], row_max)
+            for t_raw in np.unique(t_flat[active_p]):
+                t = int(t_raw)
+                u_t = np.where(t_flat == t, u_flat, 0.0).astype(np.float64)
+                a_t = self.photometry.a_by_type[t - 1]
+                contrib_t = a_t.dot(u_t)
+                e_i += contrib_t
+                cri_num += contrib_t * float(self.catalog.cri_t[t])
+                cct_num += contrib_t * float(self.catalog.cct_t[t])
+
+                rows = self._nonempty_rows[t - 1]
+                if rows.size > 0:
+                    scaled_data = a_t.data * u_t[a_t.indices]
+                    row_max = np.maximum.reduceat(scaled_data, self._row_starts[t - 1])
+                    max_single_contrib[rows] = np.maximum(max_single_contrib[rows], row_max)
 
         lit = e_i > 1e-6
         cri_i = np.zeros(n_i, dtype=np.float64)

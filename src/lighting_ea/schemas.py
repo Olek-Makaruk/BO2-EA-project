@@ -52,6 +52,7 @@ class HallConfig:
     beta: float
     gamma: float
     zones: tuple[ZoneSpec, ...]
+    zone_grid_p: tuple[tuple[int, ...], ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,14 @@ class EAParams:
     stagnation_boost_epochs: int = 15
     mutation_boost_factor: float = 2.0
     improvement_tol: float = 1e-3
+    selection_method: str = "tournament"
+    crossover_method: str = "spatial_2d"
+    mutation_weights: tuple[float, float, float, float] = (0.30, 0.20, 0.35, 0.15)
+    use_repair: bool = True
+    use_adaptive_sigma: bool = True
+    use_adaptive_mutation: bool = True
+    restart_stagnation: int | None = None
+    restart_keep_ratio: float = 0.15
 
 
 @dataclass(frozen=True)
@@ -210,7 +219,11 @@ class EvalResult:
     cct_i: np.ndarray = field(repr=False)
 
 
-def create_default_instance() -> tuple[HallConfig, FixtureCatalog, EAParams]:
+def create_default_instance(
+    extended_catalog: bool = True,
+) -> tuple[HallConfig, FixtureCatalog, EAParams]:
+    from .catalog import create_compact_catalog, create_extended_catalog
+
     zones = (
         ZoneSpec(0, "Montaz precyzyjny", 0.0, 16.0, 500.0, 550.0, 200.0, 90.0, 4200.0, 4800.0, 3.0),
         ZoneSpec(1, "Ciagi produkcyjne", 16.0, 32.0, 300.0, 350.0, 120.0, 80.0, 3800.0, 5000.0, 1.5),
@@ -234,21 +247,6 @@ def create_default_instance() -> tuple[HallConfig, FixtureCatalog, EAParams]:
         gamma=0.02,
         zones=zones,
     )
-    catalog = FixtureCatalog(
-        names=(
-            "Brak",
-            "LED Magazyn 100W",
-            "LED High-Bay 150W",
-            "LED Precision 180W",
-            "LED High-Power 240W",
-        ),
-        c_t=np.array([0.0, 450.0, 750.0, 1100.0, 1400.0], dtype=np.float32),
-        p_t=np.array([0.0, 100.0, 150.0, 180.0, 240.0], dtype=np.float32),
-        flux_t=np.array([0.0, 16000.0, 26000.0, 32000.0, 42000.0], dtype=np.float32),
-        cri_t=np.array([0.0, 75.0, 84.0, 95.0, 88.0], dtype=np.float32),
-        cct_t=np.array([0.0, 4000.0, 4500.0, 4500.0, 5000.0], dtype=np.float32),
-        u_min_t=np.array([0.0, 0.20, 0.15, 0.10, 0.20], dtype=np.float32),
-        beam_m_t=np.array([0.0, 1.2, 1.4, 1.4, 1.8], dtype=np.float32),
-    )
+    catalog = create_extended_catalog() if extended_catalog else create_compact_catalog()
     params = EAParams()
     return hall, catalog, params
