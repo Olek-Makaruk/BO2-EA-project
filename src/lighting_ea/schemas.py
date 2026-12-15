@@ -64,11 +64,11 @@ class EAParams:
     blx_alpha: float = 0.25
     tournament_k: int = 3
     elitism_ratio: float = 0.05
-    lambda_e_0: float = 5e4
-    lambda_cri_0: float = 5e4
-    lambda_cct_0: float = 5e4
-    lambda_q_0: float = 5e4
-    lambda_bp_0: float = 1e5
+    lambda_e_0: float = 5e6
+    lambda_cri_0: float = 5e6
+    lambda_cct_0: float = 5e6
+    lambda_q_0: float = 5e6
+    lambda_bp_0: float = 5e6
     penalty_growth: float = 4.0
     seed: int = 42
     mutation_prob: float | None = None
@@ -77,6 +77,11 @@ class EAParams:
     stagnation_boost_epochs: int = 15
     mutation_boost_factor: float = 2.0
     improvement_tol: float = 1e-3
+    selection_method: str = "tournament"
+    crossover_method: str = "spatial_2d"
+    use_repair: bool = True
+    restart_stagnation: int | None = None
+    restart_fraction: float = 0.50
 
 
 @dataclass(frozen=True)

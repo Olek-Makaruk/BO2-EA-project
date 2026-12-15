@@ -101,11 +101,12 @@ class PopulationInitializer:
         col_offset = int(self.rng.integers(0, base_step))
         staggered = bool(self.rng.integers(0, 2))
 
+        zone_by_id = {z.zone_id: z for z in self.hall.zones}
         candidates: list[tuple[int, int, int, float]] = []
         for r in range(rows):
             for c in range(cols):
                 z_id = int(zone_grid[r, c])
-                z_spec = self.hall.zones[z_id]
+                z_spec = zone_by_id[z_id]
                 is_edge = r in (0, rows - 1) or c in (0, cols - 1)
                 if z_spec.e_min >= 450.0:
                     place = (r % 2 == row_offset % 2) or (is_edge and c % 2 == col_offset % 2)
@@ -163,6 +164,106 @@ def tournament_selection(
             best_fit = fit
             best_idx = idx_int
     return best_idx
+
+
+def _deb_key(res: EvalResult) -> tuple[int, float, float]:
+    if res.constraints.is_feasible:
+        return (0, res.objective, res.fitness)
+    return (1, LightingEvaluator.total_violation(res.constraints), res.fitness)
+
+
+def deb_tournament_selection(
+    results: list[EvalResult], k: int, rng: np.random.Generator
+) -> int:
+    n = len(results)
+    sample_size = min(max(k, 1), n)
+    candidates = rng.choice(n, size=sample_size, replace=False)
+    best_idx = int(candidates[0])
+    best_key = _deb_key(results[best_idx])
+    for idx in candidates[1:]:
+        idx_int = int(idx)
+        key = _deb_key(results[idx_int])
+        if key < best_key:
+            best_key = key
+            best_idx = idx_int
+    return best_idx
+
+
+def rank_selection(
+    results: list[EvalResult],
+    rng: np.random.Generator,
+    selection_pressure: float = 1.7,
+) -> int:
+    n = len(results)
+    if n <= 1:
+        return 0
+    order = np.argsort([r.fitness for r in results])
+    ranks = np.arange(n, dtype=np.float64)
+    sp = float(np.clip(selection_pressure, 1.0, 2.0))
+    probs = (sp - 2.0 * (sp - 1.0) * (ranks / (n - 1))) / n
+    probs = np.maximum(probs, 0.0)
+    probs /= probs.sum()
+    chosen_rank = int(rng.choice(n, p=probs))
+    return int(order[chosen_rank])
+
+
+def uniform_crossover_2d(
+    parent_a: Chromosome,
+    parent_b: Chromosome,
+    catalog: FixtureCatalog,
+    blx_alpha: float,
+    rng: np.random.Generator,
+) -> tuple[Chromosome, Chromosome]:
+    rows, cols = parent_a.t_grid.shape
+    mask = rng.random((rows, cols)) < 0.5
+
+    t1 = np.where(mask, parent_a.t_grid, parent_b.t_grid).astype(np.uint8)
+    u1 = np.where(mask, parent_a.u_grid, parent_b.u_grid).astype(np.float32)
+    t2 = np.where(mask, parent_b.t_grid, parent_a.t_grid).astype(np.uint8)
+    u2 = np.where(mask, parent_b.u_grid, parent_a.u_grid).astype(np.float32)
+
+    same_active = (parent_a.t_grid > 0) & (parent_a.t_grid == parent_b.t_grid)
+    if np.any(same_active):
+        ua = parent_a.u_grid[same_active].astype(np.float64)
+        ub = parent_b.u_grid[same_active].astype(np.float64)
+        u_low = np.minimum(ua, ub)
+        u_high = np.maximum(ua, ub)
+        delta = u_high - u_low
+        u_mins = catalog.u_min_t[parent_a.t_grid[same_active]].astype(np.float64)
+        low = np.maximum(u_mins, u_low - blx_alpha * delta)
+        high = np.minimum(1.0, u_high + blx_alpha * delta)
+        u1[same_active] = rng.uniform(low, high).astype(np.float32)
+        u2[same_active] = rng.uniform(low, high).astype(np.float32)
+
+    child_1 = Chromosome(t_grid=t1, u_grid=u1).enforce_consistency(catalog)
+    child_2 = Chromosome(t_grid=t2, u_grid=u2).enforce_consistency(catalog)
+    return child_1, child_2
+
+
+def compute_population_diversity(
+    population: list[Chromosome], num_types: int
+) -> tuple[int, int, float]:
+    n = len(population)
+    if n <= 1:
+        return n, 0, 0.0
+
+    signatures = {
+        (ind.t_grid.tobytes(), np.round(ind.u_grid, 2).tobytes())
+        for ind in population
+    }
+    unique_count = len(signatures)
+    duplicate_count = n - unique_count
+
+    t_stack = np.stack([ind.t_grid.ravel() for ind in population], axis=0)
+    n_cells = t_stack.shape[1]
+    sum_sq = np.zeros(n_cells, dtype=np.float64)
+    for t_val in range(num_types + 1):
+        counts = np.sum(t_stack == t_val, axis=0, dtype=np.float64)
+        sum_sq += counts * counts
+
+    disagree_prob = (n * n - sum_sq) / (n * (n - 1))
+    mean_hamming = float(np.mean(disagree_prob))
+    return unique_count, duplicate_count, mean_hamming
 
 
 def spatial_crossover_2d(
@@ -250,10 +351,8 @@ def repair_feasibility(
             e_i += photometry.a_by_type[t - 1].dot(u_t)
 
     max_cost = max(float(np.max(catalog.c_t)), 1.0)
-    col_sums_by_type = tuple(
-        np.maximum(np.asarray(a_t.sum(axis=0)).ravel(), 1e-9)
-        for a_t in photometry.a_by_type
-    )
+    col_sums_by_type = evaluator.col_sums_by_type
+    a_csc_by_type = evaluator.a_csc_by_type
 
     while active_count > hall.p_max or c_inv > hall.budget + 1e-6:
         active_idx = np.flatnonzero(t_flat > 0)
@@ -283,7 +382,10 @@ def repair_feasibility(
         drop_t = int(t_flat[drop_pos])
         drop_u = float(u_flat[drop_pos])
 
-        e_i -= photometry.a_by_type[drop_t - 1].getcol(drop_pos).toarray().ravel() * drop_u
+        a_csc = a_csc_by_type[drop_t - 1]
+        start, end = a_csc.indptr[drop_pos], a_csc.indptr[drop_pos + 1]
+        if end > start:
+            e_i[a_csc.indices[start:end]] -= a_csc.data[start:end] * drop_u
         t_flat[drop_pos] = 0
         u_flat[drop_pos] = 0.0
         active_count -= 1

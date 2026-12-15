@@ -30,6 +30,21 @@ class LightingEvaluator:
         self._row_starts = tuple(
             a_t.indptr[rows] for a_t, rows in zip(photometry.a_by_type, self._nonempty_rows)
         )
+        self.a_csc_by_type = tuple(a_t.tocsc() for a_t in photometry.a_by_type)
+        self.col_sums_by_type = tuple(
+            np.maximum(np.asarray(a_t.sum(axis=0)).ravel(), 1e-9)
+            for a_t in photometry.a_by_type
+        )
+
+    @staticmethod
+    def total_violation(constraints: ConstraintReport) -> float:
+        return (
+            constraints.k_e
+            + constraints.k_cri
+            + constraints.k_cct
+            + constraints.k_q
+            + constraints.k_bp
+        )
 
     def penalty_scale(self, generation: int) -> float:
         progress = min(max(generation, 0), self.params.max_generations) / max(self.params.max_generations, 1)
