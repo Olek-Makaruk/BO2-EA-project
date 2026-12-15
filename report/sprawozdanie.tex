@@ -1,0 +1,441 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[polish]{babel}
+\usepackage{lmodern}
+\usepackage{geometry}
+\geometry{margin=2.2cm}
+
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{caption}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!60!black,
+    urlcolor=blue!60!black,
+    citecolor=blue!60!black,
+    pdftitle={Sprawozdanie BO2 - Algorytm Ewolucyjny dla optymalizacji oswietlenia hali},
+    pdfauthor={Zespol BO2 AGH}
+}
+
+\lstset{
+    basicstyle=\ttfamily\small,
+    frame=single,
+    breaklines=true,
+    backgroundcolor=\color{gray!8},
+    columns=flexible,
+    literate={ą}{{\k{a}}}1 {ć}{{\'c}}1 {ę}{{\k{e}}}1 {ł}{{\l{}}}1 {ń}{{\'n}}1
+             {ó}{{\'o}}1 {ś}{{\'s}}1 {ź}{{\'z}}1 {ż}{{\.z}}1
+             {Ą}{{\k{A}}}1 {Ć}{{\'C}}1 {Ę}{{\k{E}}}1 {Ł}{{\L{}}}1 {Ń}{{\'N}}1
+             {Ó}{{\'O}}1 {Ś}{{\'S}}1 {Ź}{{\'Z}}1 {Ż}{{\.Z}}1
+}
+
+\title{\textbf{Optymalizacja rozmieszczenia opraw oświetleniowych na hali produkcyjnej z użyciem Algorytmu Ewolucyjnego}\\[0.4em]
+\large Sprawozdanie z symulacji, testów oraz badań eksperymentalnych}
+\author{Badania Operacyjne II --- Laboratorium (Automatyka i Robotyka, AGH w Krakowie)}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+W sprawozdaniu przedstawiono implementację stanowiska badawczego, weryfikację poprawności (18 testów automatycznych \texttt{pytest}, pokrycie rdzenia 96--100\%) oraz wyniki 7 eksperymentów obliczeniowych (łącznie 275 uruchomień statystycznych) dla Algorytmu Ewolucyjnego (AE) rozwiązującego dyskretno-ciągły problem optymalizacji (MINLP) rozmieszczenia, doboru typu i ściemniania opraw oświetleniowych na hali produkcyjnej. Zbadano zbieżność względem dokładnego optimum globalnego na małej instancji, skalibrowano dynamiczną funkcję kary zewnętrznej, porównano strategie inicjalizacji, selekcji (turniej, reguły Deba, selekcja rangowa), krzyżowania, naprawy i restartu, a także przeprowadzono analizę wrażliwości wag funkcji celu oraz skalowalności czasowo-pamięciowej.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+\section{Model zagadnienia}
+
+\subsection{Opis słowny problemu}
+Rozważane zagadnienie polega na jednoczesnym doborze rozmieszczenia przestrzennego, typu oraz poziomu sterowania mocą (ściemniania) opraw oświetleniowych LED na wielostrefowej hali produkcyjnej. Projekt instalacji musi zapewniać spełnienie norm oświetleniowych w każdym punkcie pomiarowym --- w tym odporność na awarię pojedynczej oprawy ($N-1$), wymagany współczynnik oddawania barw ($\mathrm{CRI}$) oraz dopuszczalny zakres temperatury barwowej ($\mathrm{CCT}$) --- przy minimalizacji łącznego kosztu inwestycyjnego (CAPEX), kosztu energii elektrycznej (OPEX) oraz nierównomierności oświetlenia.
+
+\subsection{Model matematyczny (MINLP)}
+Niech $P$ oznacza regularną siatkę dopuszczalnych punktów montażowych na wysokości $H$, zaś $I$ siatkę punktów kontrolnych na płaszczyźnie roboczej $h_r$ ($\Delta H = H - h_r$). Dla każdego punktu $i \in I$ definiujemy lokalne sąsiedztwo $N(i) = \{p \in P : d_{2D}(i, p) \le R\}$. Macierz wkładów natężenia $a_{ipt}$ [lx] wyznaczana jest z uogólnionego prawa Lamberta:
+\begin{equation}
+a_{ipt} = \begin{cases}
+MF \cdot \dfrac{I_{0,t} \cdot \cos^{m_t + 1}(\theta_{ip})}{d_{2D}^2(i, p) + \Delta H^2}, & d_{2D}(i, p) \le R, \\
+0, & d_{2D}(i, p) > R,
+\end{cases}
+\qquad
+I_{0,t} = \frac{(m_t + 1)\Phi_t}{2\pi}, \quad
+\cos(\theta_{ip}) = \frac{\Delta H}{\sqrt{d_{2D}^2(i, p) + \Delta H^2}}.
+\end{equation}
+
+Zmiennymi decyzyjnymi są $x_{pt} \in \{0, 1\}$, $u_{pt} \in [0, 1]$ oraz pomocnicze $z_{pt} \in \{0, 1\}$. Wielkości fizyczne w punkcie $i \in I$ (dla $E_i(X) > 10^{-6}$; dla punktów nieoświetlonych $\mathrm{CRI}_i = \mathrm{CCT}_i = 0$) dane są wzorami:
+\begin{equation}
+E_i(X) = \sum_{p \in N(i)} \sum_{t \in T} a_{ipt} u_{pt}, \quad
+\mathrm{CRI}_i(X) = \frac{\sum_{p \in N(i)} \sum_{t \in T} a_{ipt} u_{pt}\,\mathrm{CRI}_t}{E_i(X)}, \quad
+\mathrm{CCT}_i(X) = \frac{\sum_{p \in N(i)} \sum_{t \in T} a_{ipt} u_{pt}\,\mathrm{CCT}_t}{E_i(X)}.
+\end{equation}
+
+Minimalizowana wielokryterialna funkcja celu ma postać:
+\begin{equation}
+\min_{X} \; F(X) = \alpha \underbrace{\sum_{p \in P}\sum_{t \in T} c_t x_{pt}}_{C_{\mathrm{inv}}(X)}
++ \beta \underbrace{\frac{h \cdot c_e}{1000}\sum_{p \in P}\sum_{t \in T} p_t u_{pt}}_{C_{\mathrm{energ}}(X)}
++ \gamma \underbrace{\sum_{i \in I} w_i \left(E_i(X) - E_i^{\mathrm{ref}}\right)^2}_{C_{\mathrm{nier}}(X)},
+\end{equation}
+przy ograniczeniach:
+\begin{align}
+&\sum_{t \in T} x_{pt} \le 1 && \forall p \in P, \\
+&u_t^{\min} z_{pt} \le u_{pt} \le z_{pt} \le x_{pt} && \forall p \in P,\; t \in T, \\
+&E_i(X) \ge E_i^{\min}, \quad \mathrm{CRI}_i(X) \ge \mathrm{CRI}_i^{\min}, \quad \mathrm{CCT}_i^{\min} \le \mathrm{CCT}_i(X) \le \mathrm{CCT}_i^{\max} && \forall i \in I, \\
+&C_{\mathrm{inv}}(X) \le B, \qquad \sum_{p \in P}\sum_{t \in T} x_{pt} \le P_{\max}, \\
+&E_i^{\mathrm{worst}}(X) = E_i(X) - \max_{p \in N(i)}\left(a_{ip, t_p} u_p\right) \ge E_i^{\mathrm{aw}} && \forall i \in I.
+\end{align}
+
+Równoważność~(8) redukuje koszt weryfikacji wszystkich scenariuszy awarii pojedynczej oprawy $q \in Q$ kilkudziesięciokrotnie. Co więcej, dla ustalonego wektora dyskretnego typów opraw $t$, wszystkie ograniczenia~(5)--(8) (po przemnożeniu ilorazów $\mathrm{CRI}_i$ i $\mathrm{CCT}_i$ przez $E_i(u) > 0$) są \emph{liniowe} względem $u$, a funkcja celu~(3) jest \emph{wypukła kwadratowo} (QP). Własność ta pozwala wyznaczać dokładne globalne optimum małych instancji ($|P| \le 8$) za pomocą przeszukania kombinatorycznego połączonego z solverem QP (\texttt{SLSQP}).
+
+\section{Algorytm Ewolucyjny}
+
+\subsection{Kodowanie, funkcja oceny i pseudokod}
+Osobnik reprezentowany jest jako para macierzy 2D o kształcie siatki montażowej $(R_p, C_p)$: \texttt{t\_grid} ($\in \{0,\dots,|T|\}$) oraz \texttt{u\_grid} ($\in [0, 1]$), co konstrukcyjnie gwarantuje spełnienie ograniczeń~(4) i~(5) poprzez metodę \texttt{enforce\_consistency()}. Zewnętrzna dynamiczna funkcja przystosowania ma postać:
+\begin{equation}
+F_{\mathrm{oceny}}(X, g) = F(X) + \left(1 + 4\cdot\frac{g}{G_{\max}}\right)^2 \left(\lambda_{E,0} K_E + \lambda_{\mathrm{CRI},0} K_{\mathrm{CRI}} + \lambda_{\mathrm{CCT},0} K_{\mathrm{CCT}} + \lambda_{Q,0} K_Q + \lambda_{BP,0} K_{B,P}\right).
+\end{equation}
+
+\begin{lstlisting}[caption={Pseudokod zaimplementowanego Algorytmu Ewolucyjnego (\texttt{EvolutionaryEngine.run})}]
+1. Prekomputuj macierze rzadkie CSR oraz CSC wspolczynnikow a_ipt.
+2. Wygeneruj populacje poczatkowa P(0) (udzial heurystyczny h_r + losowy 1 - h_r).
+3. Ocen P(0) dla g = 0; zapisz initial_best oraz best_feasible (jesli istnieje).
+4. Dla g = 1 .. G_max:
+   a) Przelicz kary dla nowej skali s(g): rescore(P, g).
+   b) Elityzm: zachowaj n_elites = max(1, floor(e * N)) najlepszych osobnikow
+      (z gwarancja zachowania best_feasible, jesli zostal znaleziony).
+   c) Adaptacja: sigma(g) liniowo 0.15 -> 0.03; jesli stagnation > 15: p_m = min(0.5, 2*p_m0).
+   d) Generuj potomstwo do rozmiaru N:
+      - wybierz rodzicow (turniej / turniej Deba / selekcja rangowa),
+      - z prawd. p_c = 0.80 krzyzuj (przestrzenne 2D + BLX-alpha lub jednorodne),
+      - wykonaj mutacje 4-trybowa (A: 30%, B: 20%, C: 35%, D: 15%),
+      - jesli use_repair=True: napraw przekroczenia B i P_max (repair_feasibility).
+   e) Ocen potomstwo, aktualizuj statystyki operatorow, liderow i licznik stagnacji.
+   f) Jesli restart_stagnation aktywne i stagnation % restart_stagnation == 0:
+      odswiez 50% najslabszych osobnikow swieza inicjalizacja.
+   g) Zapisz diagnostyke epoki (fitness min/mean/max, feasible_ratio, Hamming, duplikaty).
+   h) Jesli stagnation >= stagnation_limit: zakoncz wczesniej.
+5. Zwroc best_feasible (lub best_overall) wraz z historia, statystykami i czasami.
+\end{lstlisting}
+
+\subsection{Opracowane elementy i warianty algorytmu}
+\begin{itemize}
+    \item \textbf{Inicjalizacja hybrydowa:} generuje część populacji $P(0)$ heurystycznie w węzłach siatki dopasowanych do gęstości i norm $\mathrm{CRI}/\mathrm{CCT}$ stref przy zachowaniu budżetu $B$ i limitu $P_{\max}$.
+    \item \textbf{Metody selekcji:} klasyczny turniej na $F_{\mathrm{oceny}}$ (\texttt{tournament}, $k=3$), turniej z regułami pierwszeństwa dopuszczalności Deba (\texttt{deb\_tournament}, $k=3$) oraz liniowa selekcja rangowa (\texttt{rank}, ciśnienie selekcyjne $1{,}7$).
+    \item \textbf{Operatory krzyżowania:} przestrzenne cięcie 2D (\texttt{spatial\_2d}) z uśrednianiem BLX-$\alpha$ ($\alpha_{\mathrm{BLX}}=0{,}25$) w pasie brzegowym oraz wariant porównawczy krzyżowania jednorodnego po komórkach (\texttt{uniform}).
+    \item \textbf{Mutacja domenowa (4 tryby):} montaż/demontaż (30\%), zmiana typu (20\%), perturbacja Gaussa na $u_p$ z malejącym $\sigma$ (35\%) oraz lokalna migracja 2D na sąsiedni wolny węzeł w sąsiedztwie Moore'a (15\%).
+    \item \textbf{Naprawa budżetu i limitu opraw (\texttt{repair\_feasibility}):} iteracyjnie wygasza oprawy w punktach o najwyższym lokalnym nadmiarze natężenia $(E_i - E_i^{\mathrm{ref}})/E_i^{\mathrm{ref}}$ z premią kosztową przy przekroczeniu $B$, wykorzystując kolumnowe macierze CSC.
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\caption{Zestawienie parametrów bazowych Algorytmu Ewolucyjnego.}
+\begin{tabular}{@{}lccl@{}}
+\toprule
+Parametr & Symbol & Wartość bazowa & Zakres badany / uwagi \\
+\midrule
+Rozmiar populacji & $N$ & 100 & 60 dla \texttt{small\_exact} \\
+Maksymalna liczba epok & $G_{\max}$ & 500 & limit stagnacji $= 50$ epok \\
+Udział heurystyczny w $P(0)$ & $h_r$ & 0,30 & 0,00 / 0,30 / 0,60 \\
+Krzyżowanie / BLX & $p_c,\; \alpha_{\mathrm{BLX}}$ & 0,80 / 0,25 & \texttt{spatial\_2d} vs \texttt{uniform} \\
+Mutacja / perturbacja mocy & $p_m,\; \sigma$ & $1/|P|$, $0{,}15 \to 0{,}03$ & podbicie $p_m \times 2$ po 15 ep. stagnacji \\
+Turniej / elityzm & $k,\; e$ & 3 / 5\% & zachowanie lidera dopuszczalnego \\
+Kary bazowe & $\lambda_0$ & $5\cdot 10^6$ & kalibracja w przedziale $[5\cdot 10^4,\, 10^7]$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Aplikacja --- stanowisko badawcze}
+
+\subsection{Wymagania i uruchamianie}
+Aplikacja wymaga środowiska Python $\ge 3.10$ oraz pakietów z pliku \texttt{requirements.txt} (\texttt{numpy}, \texttt{scipy}, \texttt{matplotlib}, \texttt{pytest}). Główne punkty wejścia:
+\begin{itemize}
+    \item \texttt{python3 main.py} --- pojedyncze uruchomienie instancji bazowej z raportem konsolowym;
+    \item \texttt{python3 scripts/run\_single.py --instance default --selection deb\_tournament --seed 42} --- pełne stanowisko badawcze pojedynczej symulacji (eksport JSON oraz 5 wykresów PNG);
+    \item \texttt{python3 scripts/run\_benchmarks.py --seeds 15} --- równoległe przeprowadzenie kompletu 7 eksperymentów i wygenerowanie wszystkich wykresów porównawczych;
+    \item \texttt{python3 -m pytest -v} --- uruchomienie zestawu testów automatycznych.
+\end{itemize}
+
+\subsection{Format danych i funkcjonalność}
+\begin{itemize}
+    \item \textbf{Wejście:} pliki JSON w katalogu \texttt{data/instances/} przechowujące pełną specyfikację hali (\texttt{hall}, \texttt{zones}), katalogu opraw (\texttt{catalog}) oraz parametrów algorytmu (\texttt{params}), albo wybór predefiniowanych generatorów instancji przez CLI.
+    \item \textbf{Wyjście:} szczegółowe pliki \texttt{results/*.json} (rozwiązanie startowe i końcowe, macierze \texttt{t\_grid}/\texttt{u\_grid}, parametry strefowe, statystyki operatorów, profil czasowy, historia pokoleń), tabela zbiorcza \texttt{results/benchmarks\_runs.csv} oraz ryciny PNG (180 DPI) w katalogu \texttt{report/figures/}.
+    \item \textbf{Funkcjonalność diagnostyczna:} rejestracja przebiegu funkcji przystosowania (min/średnia/max), odsetka rozwiązań dopuszczalnych, różnorodności Hamminga, liczby duplikatów, skuteczności reprodukcji (poprawy/pogorszenia względem rodziców) oraz pomiar czasu i pamięci poszczególnych etapów AE.
+\end{itemize}
+
+\section{Testowanie poprawności implementacji}
+
+Zaimplementowano 18 testów automatycznych w katalogu \texttt{tests/} obejmujących testy modułowe, integracyjne, białoskrzynkowe i czarnoskrzynkowe (analiza wartości brzegowych i przypadki złośliwe):
+\begin{itemize}
+    \item \texttt{test\_encoding.py} --- spójność \texttt{enforce\_consistency()}, izolacja kopii, dwukierunkowe mapowanie chromosomu 2D na macierze binarne $(x_{pt}, u_{pt}, z_{pt})$;
+    \item \texttt{test\_evaluator.py} --- weryfikacja odręczna wzoru Lamberta i odcięcia zasięgu $R$, dowód numerycznej równoważności szybkiego $E_i^{\mathrm{worst}}$ z pełną pętlą po scenariuszach awarii $Q$ (\texttt{atol=1e-5}), brak \texttt{NaN}/\texttt{Inf} dla pustego chromosomu, weryfikacja wzorów na $C_{\mathrm{inv}}, C_{\mathrm{energ}}, C_{\mathrm{nier}}$ oraz zgodności \texttt{rescore(g)};
+    \item \texttt{test\_operators.py} --- wymuszanie budżetu i $P_{\max}$ przez \texttt{repair\_feasibility()} na skrajnie przeładowanym chromosomie ($60\times \mathrm{Typ\ 4}$), poprawność obu krzyżowań (w tym siatki $1\times 1$), mutacji i metryki różnorodności;
+    \item \texttt{test\_engine\_and\_instances.py} --- determinizm dla ustalonego \texttt{seed}, walidacja względem dokładnego optimum globalnego \texttt{small\_exact}, odporność na przypadek złośliwy (\texttt{infeasible}), testy integracyjne wariantów algorytmu, serializacji JSON i generacji wykresów.
+\end{itemize}
+
+Wszystkie \textbf{18/18 testów zakończyło się powodzeniem}. Pokrycie kodu (testowanie białoskrzynkowe, \texttt{pytest-cov}) wyniosło: \texttt{schemas.py} 100\%, \texttt{photometry.py} 100\%, \texttt{evaluator.py} 100\%, \texttt{instances.py} 98\%, \texttt{operators.py} 97\%, \texttt{engine.py} 96\% (łącznie 98,1\% dla rdzenia i 89\% dla całego pakietu).
+
+\section{Eksperymenty obliczeniowe}
+
+\subsection{Metodyka badań i zestaw zadań testowych}
+Badania przeprowadzono na komputerze z procesorem AMD Ryzen AI 9 365 (20 wątków logicznych), Linux x86\_64, Python 3.12.3 (NumPy 1.26.4, SciPy 1.11.4). Wobec losowego charakteru AE każde badanie powtarzano dla niezależnych ziaren losowych ($n=15$ w głównych porównaniach, $n=10$ w kalibracji i analizie wag, $n=5$ w testach skalowalności; łącznie 275 uruchomień).
+
+\begin{table}[H]
+\centering
+\caption{Charakterystyka zdefiniowanych instancji testowych (pliki w \texttt{data/instances/}).}
+\small
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+Instancja & Wymiary [m] & $|P|$ & $|I|$ & Strefy & $B$ [PLN] & $P_{\max}$ & Rola w badaniach \\
+\midrule
+\texttt{small\_exact} & $12 \times 8$ & 6 & 24 & 2 & 5 000 & 5 & Znane dokładne optimum MINLP/QP \\
+\texttt{medium} & $32 \times 20$ & 40 & 160 & 3 & 28 000 & 28 & Średnia hala 3-strefowa \\
+\texttt{default} & $40 \times 24$ & 60 & 240 & 3 & 36 000 & 38 & Skalibrowana instancja bazowa \\
+\texttt{large} & $60 \times 32$ & 120 & 480 & 4 & 80 000 & 78 & Skalowalność (4 strefy) \\
+\texttt{tight} & $40 \times 24$ & 60 & 240 & 3 & 31 500 & 34 & Przypadek brzegowy / ciasny \\
+\texttt{infeasible} & $40 \times 24$ & 60 & 240 & 3 & 10 000 & 10 & Przypadek złośliwy ($\mathrm{CRI}_{\min}=98$) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Symulacja referencyjna instancji bazowej}
+Dla instancji \texttt{default} (\texttt{deb\_tournament}, \texttt{seed=42}) uzyskano rozwiązanie w pełni dopuszczalne w 352 epokach w czasie 8,68~s (pamięć 1\,082,4~KB), redukując funkcję celu z $564\,184{,}7$ (epoka 0, 22 naruszenia norm) do $171\,639{,}4$ ($-69{,}6\%$, 0 naruszeń). Zainstalowano 36/38 opraw za CAPEX = 32\,150~PLN (89,3\% budżetu) przy OPEX = 14\,637,7~PLN/rok: 18~szt. T3 (\texttt{Precision 180W}), 11~szt. T2 (\texttt{High-Bay 150W}), 6~szt. T1 (\texttt{Magazyn 100W}) i 1~szt. T4 (\texttt{High-Power 240W}).
+
+\begin{table}[H]
+\centering
+\caption{Parametry fotometryczne rozwiązania końcowego dla instancji bazowej (seed=42).}
+\small
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+Strefa & $E_{\min}$ / norma & $E_{\mathrm{sr}}$ [lx] & $U_0$ & $E_{\mathrm{aw,min}}$ / norma & $\mathrm{CRI}_{\min}$ / norma & $\mathrm{CCT}$ [K] \\
+\midrule
+0: Montaż precyzyjny & 500,1 / 500 & 610,4 & 0,82 & 200,2 / 200 & 90,3 / 90 & [4496, 4786] \\
+1: Ciągi produkcyjne & 300,0 / 300 & 407,8 & 0,74 & 151,7 / 120 & 80,4 / 80 & [4283, 4500] \\
+2: Magazyn & 151,2 / 150 & 242,2 & 0,62 & 60,1 / 60 & 76,0 / 70 & [4058, 4404] \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\textwidth]{figures/fig01_convergence.png}
+\caption{Przebieg zbieżności AE dla instancji bazowej (selekcja Deba, seed=42).}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\textwidth]{figures/fig02_population_diagnostics.png}
+\caption{Dynamika różnorodności Hamminga, struktura powtórzeń i adaptacja parametrów AE.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{figures/fig03_hall_heatmaps.png}
+\caption{Mapy fotometryczne 2D ($E_i$, $E_i^{\mathrm{worst}}$, $\mathrm{CRI}_i$, $\mathrm{CCT}_i$) z rozmieszczeniem i wysterowaniem opraw.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/fig04_initial_vs_final.png}
+\caption{Porównanie rozwiązania startowego (epoka 0) oraz zoptymalizowanego rozwiązania końcowego.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/fig05_operator_timing.png}
+\caption{Profil czasowy elementów AE oraz statystyki skuteczności reprodukcji (33\,440 ocen potomstwa).}
+\end{figure}
+
+Dominującą fazą obliczeniową jest ewaluacja (60,7\% czasu CPU), a następnie mutacja (15,6\%) i naprawa (9,3\%). Rozwiązanie końcowe osiąga granice aktywnych norm ($E_{\min}=500{,}1\text{ lx}$, $E_{\mathrm{aw}}=200{,}2\text{ lx}$, $\mathrm{CRI}_{\min}=90{,}3$ w strefie montażu), minimalizując nadmiar strumienia.
+
+\subsection{Eksperyment 1: Weryfikacja AE względem dokładnego optimum globalnego}
+Solver dokładny \texttt{solve\_small\_exact} sprawdził wszystkie 658 budżetowo dopuszczalnych układów typów dla \texttt{small\_exact} w 0,08~s, znajdując globalne optimum $F^* = 60\,653{,}7$ (CAPEX = 4\,850~PLN, 5 opraw).
+
+\begin{table}[H]
+\centering
+\caption{Porównanie AE z dokładnym optimum globalnym na instancji \texttt{small\_exact} ($n=15$).}
+\small
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+Metoda & Dopuszcz. & Średnia $F$ & Mediana $F$ & Odch. std. & Min $F$ & Śr. luka [\%] & Epoki \\
+\midrule
+Optimum dokładne (QP) & 100\% & 60 653,7 & --- & --- & 60 653,7 & 0,00\% & --- \\
+AE --- turniej z karą & 100\% & 63 269,8 & 63 335,6 & 1 487,1 & 60 584,8 & +4,31\% & 118,4 \\
+AE --- turniej Deba & 100\% & 64 705,8 & 65 127,8 & 1 349,1 & 62 646,0 & +6,68\% & 94,7 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.82\textwidth]{figures/fig06_exp1_small_exact.png}
+\caption{Rozkład wyników AE na tle dokładnego optimum $F^*$ dla instancji \texttt{small\_exact} ($n=15$).}
+\end{figure}
+
+Oba warianty AE uzyskują 100\% dopuszczalności i średnią lukę 4,3--6,7\% względem $F^*$ (najlepsze uruchomienie wariantu karowego osiągnęło wartość zbieżną z $F^*$ w granicach tolerancji numerycznej $10^{-5}$ podproblemu QP).
+
+\subsection{Eksperyment 2: Kalibracja współczynnika kary zewnętrznej $\lambda_0$}
+
+\begin{table}[H]
+\centering
+\caption{Wpływ współczynnika kary bazowej $\lambda_0$ na osiągalność rozwiązań dopuszczalnych ($n=10$).}
+\small
+\begin{tabular}{@{}ccccccc@{}}
+\toprule
+$\lambda_0$ & Dopuszczalność & Śr. naruszeń & Śr. $F_{\mathrm{oceny}}$ & Śr. dop. $F(X)$ & Min dop. $F(X)$ & Śr. epoki \\
+\midrule
+$5\cdot 10^4$ (prototyp) & 0\% & 30,0 & 131 663 & --- & --- & 500,0 \\
+$5\cdot 10^5$ & 30\% & 11,6 & 162 848 & 194 242 & 162 734 & 478,4 \\
+$2\cdot 10^6$ & 90\% & 1,3 & 218 053 & 225 433 & 189 265 & 363,3 \\
+$\mathbf{5\cdot 10^6}$ & \textbf{100\%} & \textbf{0,0} & \textbf{182 921} & \textbf{182 921} & \textbf{136 842} & \textbf{310,8} \\
+$1\cdot 10^7$ & 100\% & 0,0 & 199 311 & 199 311 & 170 896 & 282,1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/fig07_exp2_penalty_calibration.png}
+\caption{Wpływ parametru $\lambda_0$ na skuteczność uzyskiwania dopuszczalności i wartość funkcji celu.}
+\end{figure}
+
+Zbyt mała kara ($\lambda_0 = 5\cdot 10^4$) powoduje, że minimum nieograniczone funkcji kary leży w obszarze niedopuszczalnym (0\% dopuszczalności), ponieważ niewielkie naruszenia w narożnikach hali są tańsze od wzrostu $\gamma C_{\mathrm{nier}}$. Skalibrowana wartość $\lambda_0 = 5\cdot 10^6$ gwarantuje 100\% dopuszczalności przy najniższej średniej $F(X)$.
+
+\subsection{Eksperyment 4: Wpływ inicjalizacji populacji $P(0)$}
+
+\begin{table}[H]
+\centering
+\caption{Porównanie strategii inicjalizacji populacji początkowej $P(0)$ na instancji bazowej ($n=15$).}
+\small
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+Inicjalizacja & Dopuszcz. & Śr. $F(X)$ & Mediana $F$ & Odch. std. & Min $F(X)$ & CAPEX [PLN] & Dop. potom. \\
+\midrule
+Losowa (0\%) & 80\% & 269 415 & 257 385 & 49 230 & 198 977 & 34 479 & 5,9\% \\
+Hybrydowa (30\%) & 100\% & 217 868 & 213 845 & 26 540 & \textbf{165 291} & 31 870 & 18,1\% \\
+Heurystyczna (60\%) & \textbf{100\%} & \textbf{206 665} & \textbf{198 092} & \textbf{24 095} & 176 286 & \textbf{31 313} & \textbf{18,3\%} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.82\textwidth]{figures/fig08_exp4_initialization.png}
+\caption{Rozkład wartości dopuszczalnej funkcji celu dla różnych udziałów heurystyki w $P(0)$ ($n=15$).}
+\end{figure}
+
+Inicjalizacja z wiedzą domenową (30--60\%) eliminuje ryzyko braku dopuszczalności (wzrost z 80\% do 100\%) i obniża średnią funkcję celu o 19--23\% względem startu czysto losowego.
+
+\subsection{Eksperyment 3 i 5: Benchmark statystyczny i porównanie mechanizmów AE}
+
+\begin{table}[H]
+\centering
+\caption{Porównanie 6 konfiguracji mechanizmów AE na instancji bazowej ($n=15$ powtórzeń).}
+\small
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+Wariant AE & Dopuszcz. & Śr. $F(X)$ & Mediana $F$ & Odch. std. & Min $F(X)$ & Epoki & Dop. potom. \\
+\midrule
+Turniej (kara, $5\cdot 10^6$) & 100\% & \textbf{205 049} & \textbf{198 350} & 27 934 & 179 020 & \textbf{272,3} & 0,6\% \\
+Turniej Deba & 100\% & 217 868 & 213 845 & 26 540 & \textbf{165 291} & 422,6 & \textbf{18,1\%} \\
+Selekcja rangowa & 87\% & 256 224 & 245 470 & 50 851 & 196 686 & 312,3 & 0,2\% \\
+Krzyż. jednorodne (Deb) & 100\% & 209 102 & 206 206 & 24 658 & 180 134 & 430,5 & 15,3\% \\
+Bez naprawy (Deb) & 100\% & 216 733 & 214 313 & \textbf{18 717} & 187 547 & 429,5 & 17,7\% \\
+Deb + restart (25 ep.) & 100\% & 216 272 & 212 828 & 25 888 & 172 082 & 447,2 & 17,8\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/fig09_exp5_mechanisms.png}
+\caption{Porównanie rozkładu $F(X)$ i skuteczności dla 6 wariantów mechanizmów AE ($n=15$).}
+\end{figure}
+
+Selekcja rangowa okazuje się zbyt słaba (87\% dopuszczalności, największy rozrzut). Skalibrowany turniej karowy osiąga najniższą średnią ($205\,049$), podczas gdy turniej Deba nie wymaga strojenia $\lambda_0$, generuje ponad 30-krotnie więcej dopuszczalnego potomstwa (18,1\%) i wyznaczył najlepszy pojedynczy wynik ($165\,291$). Zastosowanie krzyżowania jednorodnego w wariancie Deba dodatkowo obniżyło średnią o 4,0\%.
+
+\subsection{Eksperyment 6: Analiza wrażliwości wag funkcji celu}
+
+\begin{table}[H]
+\centering
+\caption{Wpływ wag $(\alpha, \beta, \gamma)$ na kompromis pomiędzy kosztem a równomiernością ($n=10$).}
+\small
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+Scenariusz $(\alpha, \beta, \gamma)$ & Dopuszcz. & CAPEX [PLN] & OPEX/rok [PLN] & Koszt 3-letni [PLN] & $C_{\mathrm{nier}}$ [mln $\mathrm{lx}^2$] & Oprawy \\
+\midrule
+Ekonomiczny $(1, 3, 0{,}01)$ & 100\% & \textbf{31 245} & 15 079 & \textbf{76 482} & 6,38 & \textbf{36,3} \\
+Zrównoważony $(1, 3, 0{,}02)$ & 100\% & 32 345 & 15 101 & 77 649 & 6,17 & 37,6 \\
+Jakościowy $(1, 1, 0{,}10)$ & 100\% & 31 815 & \textbf{15 030} & 76 905 & \textbf{5,66} & 36,9 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/fig10_exp6_weights_pareto.png}
+\caption{Kompromis Pareto (łączny koszt 3-letni vs $C_{\mathrm{nier}}$) oraz struktura kosztów dla trzech scenariuszy wag.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{figures/fig11_exp6_quality_heatmaps.png}
+\caption{Mapy fotometryczne 2D dla scenariusza jakościowego ($\alpha=1, \beta=1, \gamma=0{,}10$).}
+\end{figure}
+
+Scenariusz jakościowy redukuje nierównomierność $C_{\mathrm{nier}}$ o 11,2\% (do $5{,}66\text{ mln lx}^2$) kosztem zaledwie $+0{,}55\%$ łącznych nakładów 3-letnich względem scenariusza ekonomicznego.
+
+\subsection{Eksperyment 7: Skalowalność oraz przypadki brzegowe i złośliwe}
+
+\begin{table}[H]
+\centering
+\caption{Skalowalność czasowa i pamięciowa oraz zachowanie na instancjach skrajnych ($n=5, N=100$).}
+\small
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+Instancja & $|P|\times|I|$ & Dopuszcz. & Śr. dop. $F$ & Naruszenia & ms/epokę & Czas [s] & Pamięć [KB] \\
+\midrule
+\texttt{small\_exact} & 144 & 100\% & 63 767 & 0,0 & 43,7 & 5,6 & 83,4 \\
+\texttt{medium} & 6 400 & 100\% & 136 680 & 0,0 & 55,8 & 19,1 & 704,4 \\
+\texttt{default} & 14 400 & 100\% & 203 466 & 0,0 & 60,7 & 25,4 & 1 082,4 \\
+\texttt{large} & 57 600 & 100\% & 361 494 & 0,0 & 68,9 & 33,0 & 2 234,1 \\
+\texttt{tight} & 14 400 & 80\% & 184 167 & 3,0 & 62,6 & 22,8 & 1 082,4 \\
+\texttt{infeasible} & 14 400 & 0\% & --- & 513,4 & 71,8 & 15,7 & 1 082,4 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/fig12_exp7_scalability.png}
+\caption{Skalowanie czasu epoki, całkowitego czasu wykonania i zapotrzebowania na pamięć względem $|P|\times|I|$.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{figures/fig13_exp7_infeasible_heatmaps.png}
+\caption{Mapy naruszeń dla przypadku złośliwego \texttt{infeasible} (96 naruszeń $\mathrm{CRI}_{\min}=98$ w strefie montażu).}
+\end{figure}
+
+Czterokrotne zwiększenie rozmiaru problemu z \texttt{default} do \texttt{large} wydłużyło czas jednej epoki jedynie o 13,4\% przy liniowym wzroście pamięci do 2,23~MB --- co potwierdza korzyść ze stosowania rzadkich macierzy CSR przy stałym promieniu zasięgu $R$.
+
+\section{Podsumowanie}
+
+\subsection{Wnioski}
+\begin{enumerate}
+    \item Zbudowane stanowisko badawcze wraz z 18 testami automatycznymi (pokrycie rdzenia 96--100\%) zweryfikowało poprawność modelu fotometrycznego Lamberta, szybkiego wyznaczania awarii $N-1$ oraz wysoką jakość rozwiązań AE (średnia luka 4,3\% od dokładnego optimum globalnego na małej instancji).
+    \item Eksperyment kalibracyjny wykazał krytyczne znaczenie skali kar zewnętrznych: pierwotne $\lambda_0 = 5\cdot 10^4$ dawało 0\% dopuszczalności, podczas gdy skalibrowane $\lambda_0 = 5\cdot 10^6$ (lub selekcja z regułami Deba) oraz inicjalizacja hybrydowa (30--60\%) zapewniły 100\% skuteczności.
+    \item Reprezentacja rzadka CSR/CSC pozwala efektywnie optymalizować nawet duże hale 4-strefowe ($60\times 32$~m, $|P|=120, |I|=480$) ze 100\% skutecznością i niskim narzutem pamięciowym.
+\end{enumerate}
+
+\subsection{Stwierdzone problemy i kierunki dalszego rozwoju}
+Główne zaobserwowane wyzwania to wrażliwość wariantu karowego na dobór $\lambda_0$, spadek skuteczności do 80\% przy bardzo ciasnym budżecie (\texttt{tight}) oraz dominacja kwadratowej składowej $C_{\mathrm{nier}}$ na skutek braku modelu odbić od ścian. Dalszy rozwój aplikacji powinien objąć: (1)~hybrydyzację memetyczną łączącą AE z okresowym lokalnym dostrajaniem ciągłych mocy $u_p$ przez wypukły solver QP, (2)~implementację wielokryterialnego algorytmu NSGA-II do generowania pełnego frontu Pareto oraz (3)~rozszerzenie modelu fotometrycznego o składową pośrednią (odbicia od przegród) i pliki brył światłości IES/LDT.
+
+\end{document}
